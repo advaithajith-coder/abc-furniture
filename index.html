@@ -47,6 +47,26 @@
   .item small { color: var(--muted); }
   .x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1; }
   .hide { display: none !important; }
+  /* Available furniture (same layout as the Virtual Showroom) */
+  .catTabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 10px; margin-top: 4px; }
+  .catTab { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 12px; padding: 12px 8px;
+            font: inherit; font-size: 13px; cursor: pointer; }
+  .catTab[aria-pressed=true] { background: #dfe9df; border-color: #c9d8c9; font-weight: 600; }
+  .shelfHead { display: flex; justify-content: space-between; align-items: baseline; margin-top: 10px; }
+  .shelfHead h3 { margin: 0; font-size: 15px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
+  @media (max-width: 600px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .prod b { font-size: 12.5px; } }
+  .prod { background: none; border: 0; padding: 0; text-align: left; font: inherit; color: var(--ink); cursor: pointer; }
+  .prod .ph { position: relative; aspect-ratio: 4 / 3; background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+              display: flex; align-items: center; justify-content: center; overflow: hidden; transition: border-color .15s; }
+  .prod:hover .ph { border-color: #bdb4a8; }
+  .prod[aria-pressed=true] .ph { border: 2px solid var(--accent); }
+  .prod img { width: 88%; height: 88%; object-fit: contain; }
+  .prod .tag { position: absolute; top: 8px; right: 8px; font-size: 11.5px; font-weight: 600; border-radius: 999px; padding: 3px 9px;
+               background: #fff; border: 1px solid var(--line); }
+  .prod[aria-pressed=true] .tag { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .prod b { display: block; margin-top: 8px; font-size: 13.5px; }
+  .prod small { color: var(--muted); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -57,16 +77,16 @@
       <canvas id="stage" width="1536" height="1024"></canvas>
       <div class="hint">Click to select · drag to move · scroll to resize</div>
     </div>
+    <div class="catTabs" id="cats"></div>
+    <div class="shelfHead"><h3>Available furniture</h3><span class="note" id="shelfCount"></span></div>
+    <div class="grid" id="shelf"></div>
+    <div class="note hide" id="noProducts">No pieces of this type built yet.</div>
   </div>
   <aside>
     <div class="card">
       <h1>Room composer</h1>
       <div class="sub">Background-free furniture. Mix pieces, colours, walls and floors.</div>
-      <h2 style="margin-top:14px">Add furniture</h2>
-      <div class="chips" id="cats"></div>
-      <div class="row"><select id="addProduct"></select><button class="btn" id="add">Add</button></div>
-      <div class="note hide" id="noProducts">No pieces of this type built yet.</div>
-      <h2>In the room</h2>
+      <h2 style="margin-top:14px">In the room</h2>
       <div class="items" id="items"></div>
       <div class="row hide"><button class="btn" id="quoteBtn" type="button">Get a quote</button><span class="note" id="quoteNote"></span></div>
     </div>
@@ -365,6 +385,20 @@ const load = src => new Promise((res, rej) => { const i = new Image(); i.onload 
 const imgs = {}; const getImg = async src => imgs[src] ??= await load(src);
 const byId = Object.fromEntries(PRODUCTS.map(p => [p.id, p]));
 const ofCat = c => PRODUCTS.filter(p => p.category === c);
+// Small copies of the product photos for the Available furniture grid, made once in the background
+// (the full photos are large and slow to draw as cards scroll into view).
+const thumbs = {};
+async function makeThumbs() {
+  for (const p of PRODUCTS) {
+    try {
+      const i = await load(p.looks[0].src), k = Math.min(1, 420 / i.width);
+      const c = document.createElement("canvas"); c.width = Math.round(i.width * k); c.height = Math.round(i.height * k);
+      c.getContext("2d").drawImage(i, 0, 0, c.width, c.height);
+      thumbs[p.id] = c.toDataURL("image/webp", 0.85);
+    } catch {}
+  }
+  renderUI();
+}
 
 // One scene per room, kept when switching rooms.
 const scenes = Object.fromEntries(ROOMS.map(r => [r.id, {
@@ -465,13 +499,28 @@ function chip(text, pressed, onclick, cls = "chip") {
 function renderUI() {
   const room = R(), s = S();
   $("#roomTabs").replaceChildren(...ROOMS.map((r, i) => chip(r.name, i === roomIdx, () => switchRoom(i), "tab")));
-  $("#cats").replaceChildren(...room.cats.map(c => chip(CAT_NAMES[c] || c, c === s.cat, () => { s.cat = c; renderUI(); })));
-  const list = ofCat(s.cat);
-  $("#addProduct").replaceChildren(...list.map(p => new Option(p.priceFrom ? `${p.name} — from ${money(p.priceFrom)}` : p.name, p.id)));
+  $("#cats").replaceChildren(...room.cats.map(c => chip(CAT_NAMES[c] || c, c === s.cat, () => { s.cat = c; renderUI(); }, "catTab")));
+  const list = ofCat(s.cat), inRoom = new Set(s.items.map(i => i.pid));
+  $("#shelfCount").textContent = list.length ? `${list.length} ${list.length === 1 ? "piece" : "pieces"}` : "";
+  $("#shelf").replaceChildren(...list.map(p => {
+    const b = document.createElement("button"), here = inRoom.has(p.id);
+    const opts = p.looks.length + (p.neutral ? 1 : 0);
+    b.className = "prod"; b.setAttribute("aria-pressed", here);
+    b.title = here ? `Add another ${p.name}` : `Add ${p.name} to the room`;
+    const ph = document.createElement("div"); ph.className = "ph";
+    const img = new Image(); img.src = thumbs[p.id] || p.looks[0].src; img.alt = p.name; img.decoding = "async";
+    const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = here ? "✓ In room" : "+ Add";
+    ph.append(img, tag);
+    const name = document.createElement("b"); name.textContent = p.name;
+    const meta = document.createElement("small");
+    meta.textContent = [p.priceFrom ? `from ${money(p.priceFrom)}` : "ABC Furniture", opts > 1 ? `${opts} options` : ""].filter(Boolean).join(" · ");
+    b.append(ph, name, meta);
+    b.onclick = () => addItem(p.id, { cx: .5, floor: .92, w: DEFAULT_W[p.category] || .3 });
+    return b;
+  }));
   $("#noProducts").classList.toggle("hide", list.length > 0);
-  $("#add").disabled = !list.length;
 
-  $("#items").innerHTML = s.items.length ? "" : '<div class="note">Nothing yet. Add a piece above.</div>';
+  $("#items").innerHTML = s.items.length ? "" : '<div class="note">Nothing yet. Pick a piece from Available furniture.</div>';
   s.items.forEach((it, i) => {
     const d = document.createElement("div"); d.className = "item"; d.setAttribute("aria-selected", i === s.sel);
     const pr = byId[it.pid];
@@ -542,8 +591,6 @@ function setColour(c) { const it = current(); if (!it) return; it.colour = c; re
 
 for (const c of PRESETS) { const b = chip("", false, () => setColour(c), "sw"); b.style.background = c; b.dataset.c = c; b.title = c; $("#swatches").append(b); }
 let pending; $("#picker").oninput = e => { clearTimeout(pending); pending = setTimeout(() => setColour(e.target.value), 30); };
-$("#add").onclick = () => $("#addProduct").value && addItem($("#addProduct").value,
-  { cx: .5, floor: .92, w: DEFAULT_W[byId[$("#addProduct").value].category] || .3 });
 $("#size").oninput = e => { const it = current(); if (it) { it.w = e.target.value / 100; draw(); } };
 $("#mirror").onclick = () => { const it = current(); if (it) { it.flip = !it.flip; renderUI(); draw(); } };
 $("#turn").oninput = e => { const it = current(); if (!it) return; it.turn = +e.target.value; $("#turnVal").textContent = `${it.turn}°`; draw(); };
@@ -575,7 +622,7 @@ async function clearRoom() {
     const o = document.createElement("canvas"); o.width = c.width; o.height = c.height;   // back to the photo's shape
     o.getContext("2d").drawImage(out, 0, 0, o.width, o.height);
     s.uploadOriginal = src; s.upload = o; s.cleared = true; s.showOriginal = false;
-    s.clearMsg = "Done. Add furniture from the panel above. AI can change small details; try again if needed.";
+    s.clearMsg = "Done. Add furniture from Available furniture below the room. AI can change small details; try again if needed.";
   } catch (err) {
     s.clearMsg = err.message || "Couldn't reach the server. Please try again.";
   } finally { clearing = false; renderUI(); draw(); }
@@ -628,7 +675,7 @@ stage.addEventListener("wheel", e => { const it = current(); if (!it) return; e.
 $("#download").onclick = () => { const s = S(), k = s.sel; s.sel = -1; draw();
   const a = document.createElement("a"); a.download = `${R().id}.png`; a.href = stage.toDataURL("image/png"); a.click(); s.sel = k; draw(); };
 
-switchRoom(0);
+switchRoom(0).then(makeThumbs);
 </script>
 </body>
 </html>
